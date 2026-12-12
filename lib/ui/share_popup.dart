@@ -255,6 +255,7 @@ class _DirectSendState extends State<_DirectSend> {
         text: widget.text,
         title: widget.title,
         files: widget.files,
+        labels: {widget.to: widget.label},
         onProgress: (p, _) {
           if (mounted) setState(() => _progress = p);
         },

@@ -129,6 +129,7 @@ class _ComposeFormState extends State<ComposeForm> {
         text: _text.text,
         title: widget.title,
         files: _files,
+        labels: {for (final t in _targets!) t.id: t.label},
         onProgress: (p, _) {
           if (mounted) setState(() => _progress = p);
         },

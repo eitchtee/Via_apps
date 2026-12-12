@@ -50,7 +50,7 @@ class _HomePageState extends State<HomePage> {
           index: _tab,
           children: [
             SendTab(account: widget.account),
-            const HistoryTab(),
+            HistoryTab(account: widget.account),
           ],
         ),
       ),
@@ -159,7 +159,9 @@ class SendTab extends StatelessWidget {
 }
 
 class HistoryTab extends StatefulWidget {
-  const HistoryTab({super.key});
+  const HistoryTab({super.key, required this.account});
+
+  final Account account;
 
   @override
   State<HistoryTab> createState() => _HistoryTabState();
@@ -167,6 +169,8 @@ class HistoryTab extends StatefulWidget {
 
 class _HistoryTabState extends State<HistoryTab> with WidgetsBindingObserver {
   List<HistoryEntry>? _entries;
+  List<SentEntry>? _sent;
+  var _showSent = false;
   StreamSubscription<void>? _sub;
 
   @override
@@ -192,7 +196,13 @@ class _HistoryTabState extends State<HistoryTab> with WidgetsBindingObserver {
 
   Future<void> _reload() async {
     final entries = await History.entries();
-    if (mounted) setState(() => _entries = entries);
+    final sent = await History.sent();
+    if (mounted) {
+      setState(() {
+        _entries = entries;
+        _sent = sent;
+      });
+    }
   }
 
   Future<void> _refresh() async {
@@ -212,6 +222,109 @@ class _HistoryTabState extends State<HistoryTab> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: false, icon: Icon(Icons.call_received), label: Text('Received')),
+              ButtonSegment(value: true, icon: Icon(Icons.call_made), label: Text('Sent')),
+            ],
+            selected: {_showSent},
+            onSelectionChanged: (s) {
+              setState(() => _showSent = s.single);
+              if (_showSent) unawaited(refreshSent(widget.account));
+            },
+          ),
+        ),
+        Expanded(child: _showSent ? _sentList(context) : _received(context)),
+      ],
+    );
+  }
+
+  Widget _sentList(BuildContext context) {
+    final sent = _sent;
+    if (sent == null) return const Center(child: CircularProgressIndicator());
+    final theme = Theme.of(context);
+    if (sent.isEmpty) {
+      return ListView(
+        children: [
+          const SizedBox(height: 120),
+          Icon(Icons.outbox_outlined, size: 56, color: theme.colorScheme.outline),
+          const SizedBox(height: 12),
+          Text(
+            'Nothing sent yet',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          ),
+        ],
+      );
+    }
+    return ListView.builder(
+      itemCount: sent.length + 1,
+      itemBuilder: (context, i) {
+        if (i == sent.length) {
+          return Padding(
+            padding: const EdgeInsets.all(16),
+            child: Center(
+              child: TextButton.icon(
+                onPressed: () async {
+                  final ok = await _confirm(
+                    context,
+                    'Clear sent history?',
+                    'This only clears this device\'s list.',
+                  );
+                  if (ok) await History.clearSent();
+                },
+                icon: const Icon(Icons.delete_sweep_outlined),
+                label: const Text('Clear sent history'),
+              ),
+            ),
+          );
+        }
+        final e = sent[i];
+        final failed = e.error != null;
+        final (icon, title, detail) = switch (e.kind) {
+          'link' => (Icons.link, e.title ?? e.url ?? '', e.title != null ? e.url : null),
+          'file' => (Icons.insert_drive_file_outlined, e.fileNames.join(', '), null),
+          _ => (Icons.notes, e.title ?? e.body ?? '', e.title != null ? e.body : null),
+        };
+        final lines = [
+          if (detail != null && detail.isNotEmpty) detail,
+          'To ${e.toLabels.join(', ')} · ${_HistoryTile._when(e.sentAt)}',
+          if (e.deliveries.isNotEmpty)
+            [for (final d in e.deliveries) '${d.label}: ${d.stateLabel}'].join(', '),
+          if (failed) 'Failed: ${e.error}',
+        ];
+        return ListTile(
+          leading: CircleAvatar(
+            backgroundColor: failed ? theme.colorScheme.errorContainer : theme.colorScheme.secondaryContainer,
+            foregroundColor: failed
+                ? theme.colorScheme.onErrorContainer
+                : theme.colorScheme.onSecondaryContainer,
+            child: Icon(failed ? Icons.error_outline : icon),
+          ),
+          title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
+          subtitle: Text(
+            lines.join('\n'),
+            maxLines: 5,
+            overflow: TextOverflow.ellipsis,
+            style: failed ? TextStyle(color: theme.colorScheme.error) : null,
+          ),
+          isThreeLine: lines.length > 1,
+          onTap: e.kind == 'file'
+              ? null
+              : () async {
+                  await LocalActions.copyText(e.url ?? e.body ?? e.title ?? '');
+                  _snack('Copied to clipboard');
+                },
+        );
+      },
+    );
+  }
+
+  Widget _received(BuildContext context) {
     final entries = _entries;
     if (entries == null) return const Center(child: CircularProgressIndicator());
     final theme = Theme.of(context);

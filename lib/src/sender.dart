@@ -4,7 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:via_native/via_native.dart';
 
+import 'api.dart';
 import 'config.dart';
+import 'history.dart';
 import 'models.dart';
 
 enum SendKind { link, file, text }
@@ -62,6 +64,7 @@ class Sender {
   }
 
   /// Sends one item. For files, [onProgress] reports the overall fraction (0..1).
+  /// Every send, sent or failed, is kept in the history; [labels] names the targets there.
   static Future<void> send(
     Account account,
     SendKind kind,
@@ -69,32 +72,111 @@ class Sender {
     String? text,
     String? title,
     List<OutgoingFile> files = const [],
+    Map<String, String> labels = const {},
     void Function(double progress, int index)? onProgress,
   }) async {
     final api = account.api();
+    final names = {...labels};
+    // One record per push: its file names, the server's PushStatus, or the error shown.
+    final pushes = <(List<String>, dynamic, String?)>[];
     try {
-      switch (kind) {
-        case SendKind.link:
-          await api.sendLink(normalizeLink(text!), to, title: title);
-        case SendKind.text:
-          await api.sendNote(text!, to, title: title);
-        case SendKind.file:
-          final total = files.fold<int>(0, (sum, f) => sum + f.size);
-          var done = 0;
-          for (final (i, f) in files.indexed) {
-            await api.sendFile(
-              File(f.path),
-              f.name,
-              f.mime,
-              to,
-              onProgress: (sent, _) => onProgress?.call(total == 0 ? 1 : (done + sent) / total, i),
-            );
-            done += f.size;
+      try {
+        switch (kind) {
+          case SendKind.link:
+            pushes.add((const [], await api.sendLink(normalizeLink(text!), to, title: title), null));
+          case SendKind.text:
+            pushes.add((const [], await api.sendNote(text!, to, title: title), null));
+          case SendKind.file:
+            final total = files.fold<int>(0, (sum, f) => sum + f.size);
+            var done = 0;
+            for (final (i, f) in files.indexed) {
+              final status = await api.sendFile(
+                File(f.path),
+                f.name,
+                f.mime,
+                to,
+                onProgress: (sent, _) => onProgress?.call(total == 0 ? 1 : (done + sent) / total, i),
+              );
+              pushes.add(([f.name], status, null));
+              done += f.size;
+            }
+        }
+      } catch (e) {
+        // The file that failed and the ones never tried share one failed record.
+        final unsent = [for (final f in files.skip(pushes.length)) f.name];
+        pushes.add((unsent, null, e is ApiException ? e.message : 'Could not send: $e'));
+        rethrow;
+      }
+      // Tasker passes bare device ids: name them from the device list.
+      if (to.any((id) => !id.startsWith('@') && !names.containsKey(id))) {
+        try {
+          for (final d in await api.devices()) {
+            names.putIfAbsent(d.id, () => d.name);
           }
+        } catch (e) {
+          debugPrint('Could not load device names: $e');
+        }
       }
     } finally {
       api.close();
+      try {
+        final now = DateTime.now();
+        for (final (i, (fileNames, status, error)) in pushes.indexed) {
+          final s = status is Map<String, dynamic> ? status : null;
+          await History.putSent(
+            SentEntry(
+              id: '${now.microsecondsSinceEpoch}-$i',
+              kind: switch (kind) {
+                SendKind.link => 'link',
+                SendKind.text => 'note',
+                SendKind.file => 'file',
+              },
+              sentAt: now,
+              to: to,
+              toLabels: [for (final id in to) names[id] ?? id],
+              title: title,
+              body: kind == SendKind.text ? text : null,
+              url: kind == SendKind.link && text != null ? normalizeLink(text) : null,
+              fileNames: fileNames,
+              error: error,
+              pushId: s?['id'] as String?,
+              expiresAt: s?['expires_at'] == null ? null : DateTime.parse(s!['expires_at'] as String),
+              deliveries: [
+                for (final d in s?['deliveries'] as List? ?? const [])
+                  SentDelivery.fromStatus(d as Map<String, dynamic>, names),
+              ],
+            ),
+          );
+        }
+      } catch (e) {
+        // The send's outcome stands even if keeping a record of it fails.
+        debugPrint('Could not save sent history: $e');
+      }
     }
+  }
+}
+
+/// Asks the server for the latest deliveries of sent pushes still in flight. On any
+/// error (404 once the server forgets a push) an entry keeps its last known state.
+Future<void> refreshSent(Account account) async {
+  final pending = (await History.sent()).where((e) => e.pending).toList();
+  if (pending.isEmpty) return;
+  final api = account.api();
+  try {
+    for (final e in pending) {
+      try {
+        final status = await api.push(e.pushId!) as Map<String, dynamic>;
+        final names = {for (final d in e.deliveries) d.target: d.label};
+        await History.updateSent(e.id, [
+          for (final d in status['deliveries'] as List)
+            SentDelivery.fromStatus(d as Map<String, dynamic>, names),
+        ]);
+      } catch (err) {
+        debugPrint('Could not refresh sent push ${e.pushId}: $err');
+      }
+    }
+  } finally {
+    api.close();
   }
 }
 

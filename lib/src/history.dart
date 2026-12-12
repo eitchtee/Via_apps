@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -80,6 +81,148 @@ class HistoryEntry {
   final String? error;
 }
 
+/// A push this client sent (or failed to send), as kept in the local history.
+class SentEntry {
+  SentEntry({
+    required this.id,
+    required this.kind,
+    required this.sentAt,
+    required this.to,
+    required this.toLabels,
+    this.title,
+    this.body,
+    this.url,
+    this.fileNames = const [],
+    this.error,
+    this.pushId,
+    this.expiresAt,
+    this.deliveries = const [],
+  });
+
+  factory SentEntry.fromJson(Map<String, dynamic> j) => SentEntry(
+    id: j['id'] as String,
+    kind: j['kind'] as String,
+    sentAt: DateTime.parse(j['sent_at'] as String),
+    to: (j['to'] as List).cast<String>(),
+    toLabels: (j['to_labels'] as List).cast<String>(),
+    title: j['title'] as String?,
+    body: j['body'] as String?,
+    url: j['url'] as String?,
+    fileNames: (j['file_names'] as List?)?.cast<String>() ?? const [],
+    error: j['error'] as String?,
+    pushId: j['push_id'] as String?,
+    expiresAt: j['expires_at'] == null ? null : DateTime.parse(j['expires_at'] as String),
+    deliveries: [
+      for (final d in j['deliveries'] as List? ?? const []) SentDelivery.fromJson(d as Map<String, dynamic>),
+    ],
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'kind': kind,
+    'sent_at': sentAt.toUtc().toIso8601String(),
+    'to': to,
+    'to_labels': toLabels,
+    'title': title,
+    'body': body,
+    'url': url,
+    'file_names': fileNames,
+    'error': error,
+    'push_id': pushId,
+    'expires_at': expiresAt?.toUtc().toIso8601String(),
+    'deliveries': [for (final d in deliveries) d.toJson()],
+  };
+
+  SentEntry withDeliveries(List<SentDelivery> deliveries) => SentEntry.fromJson({
+    ...toJson(),
+    'deliveries': [for (final d in deliveries) d.toJson()],
+  });
+
+  /// Still worth asking the server about: not expired, and someone hasn't acked it yet.
+  bool get pending =>
+      pushId != null &&
+      expiresAt != null &&
+      expiresAt!.isAfter(DateTime.now()) &&
+      deliveries.any((d) => d.state == 'pending' || d.state == 'delivered');
+
+  final String id;
+
+  /// `link`, `note` or `file`.
+  final String kind;
+  final DateTime sentAt;
+
+  /// Device ids and `@username`s, and their names as they were when sent.
+  final List<String> to;
+  final List<String> toLabels;
+  final String? title;
+  final String? body;
+  final String? url;
+  final List<String> fileNames;
+
+  /// The message shown when the send failed; null when it was sent.
+  final String? error;
+
+  /// From the server's PushStatus, when the send succeeded.
+  final String? pushId;
+  final DateTime? expiresAt;
+  final List<SentDelivery> deliveries;
+}
+
+/// One delivery of a sent push, as the server last reported it.
+class SentDelivery {
+  SentDelivery({
+    required this.target,
+    required this.label,
+    required this.state,
+    this.deliveredAt,
+    this.ackedAt,
+  });
+
+  /// From a PushStatus delivery. [names] maps targets (device ids, `@username`s) to labels.
+  factory SentDelivery.fromStatus(Map<String, dynamic> j, Map<String, String> names) {
+    final target = j['recipient'] != null ? '@${j['recipient']}' : '${j['device_id']}';
+    return SentDelivery(
+      target: target,
+      label: names[target] ?? target,
+      state: j['state'] as String,
+      deliveredAt: j['delivered_at'] == null ? null : DateTime.parse(j['delivered_at'] as String),
+      ackedAt: j['acked_at'] == null ? null : DateTime.parse(j['acked_at'] as String),
+    );
+  }
+
+  factory SentDelivery.fromJson(Map<String, dynamic> j) => SentDelivery(
+    target: j['target'] as String,
+    label: j['label'] as String,
+    state: j['state'] as String,
+    deliveredAt: j['delivered_at'] == null ? null : DateTime.parse(j['delivered_at'] as String),
+    ackedAt: j['acked_at'] == null ? null : DateTime.parse(j['acked_at'] as String),
+  );
+
+  Map<String, dynamic> toJson() => {
+    'target': target,
+    'label': label,
+    'state': state,
+    'delivered_at': deliveredAt?.toUtc().toIso8601String(),
+    'acked_at': ackedAt?.toUtc().toIso8601String(),
+  };
+
+  /// A device id, or `@username` for a contact.
+  final String target;
+  final String label;
+
+  /// `pending`, `delivered`, `acked` or `expired`, as the server says it.
+  final String state;
+
+  /// [state] in the words the browser extension uses.
+  String get stateLabel => switch (state) {
+    'pending' => 'queued',
+    'acked' => 'received',
+    _ => state,
+  };
+  final DateTime? deliveredAt;
+  final DateTime? ackedAt;
+}
+
 /// The history file. Also remembers handled item ids, so an item whose ack got lost
 /// isn't handled twice. Background isolates write it too, so every change re-reads it.
 class History {
@@ -91,8 +234,11 @@ class History {
   /// Fires when this isolate changes the history.
   static Stream<void> get changes => _changes.stream;
 
+  @visibleForTesting
+  static Directory? testDir;
+
   static Future<File> _file() async {
-    final dir = await getApplicationSupportDirectory();
+    final dir = testDir ?? await getApplicationSupportDirectory();
     return File(p.join(dir.path, 'history.json'));
   }
 
@@ -101,7 +247,7 @@ class History {
       final file = await _file();
       if (await file.exists()) return jsonDecode(await file.readAsString()) as Map<String, dynamic>;
     } catch (_) {}
-    return {'entries': [], 'handled': []};
+    return {'entries': [], 'handled': [], 'sent': []};
   }
 
   static Future<void> _write(Map<String, dynamic> data) async {
@@ -161,8 +307,39 @@ class History {
     _changes.add(null);
   });
 
+  static Future<List<SentEntry>> sent() async => [
+    for (final e in (await _read())['sent'] as List? ?? const [])
+      SentEntry.fromJson(e as Map<String, dynamic>),
+  ];
+
+  static Future<void> putSent(SentEntry entry) => _locked(() async {
+    final data = await _read();
+    // Bounded: only the newest _maxEntries sent pushes are kept.
+    data['sent'] = [entry.toJson(), ...data['sent'] as List? ?? const []].take(_maxEntries).toList();
+    await _write(data);
+    _changes.add(null);
+  });
+
+  /// Replaces the deliveries of the sent entry [id], if it is still there.
+  static Future<void> updateSent(String id, List<SentDelivery> deliveries) => _locked(() async {
+    final data = await _read();
+    data['sent'] = [
+      for (final e in data['sent'] as List? ?? const [])
+        e['id'] == id ? SentEntry.fromJson(e as Map<String, dynamic>).withDeliveries(deliveries).toJson() : e,
+    ];
+    await _write(data);
+    _changes.add(null);
+  });
+
+  static Future<void> clearSent() => _locked(() async {
+    final data = await _read();
+    data['sent'] = [];
+    await _write(data);
+    _changes.add(null);
+  });
+
   static Future<void> wipe() => _locked(() async {
-    await _write({'entries': [], 'handled': []});
+    await _write({'entries': [], 'handled': [], 'sent': []});
     _changes.add(null);
   });
 }

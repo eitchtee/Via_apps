@@ -190,13 +190,16 @@ class ViaApi {
 
   // --- sending --------------------------------------------------------------------------
 
-  Future<void> sendLink(String url, List<String> to, {String? title}) =>
+  // Sends return the server's PushStatus JSON.
+  Future<dynamic> sendLink(String url, List<String> to, {String? title}) =>
       _send('POST', '/pushes', body: {'kind': 'link', 'url': url, 'title': ?title, 'to': to});
 
-  Future<void> sendNote(String body, List<String> to, {String? title}) =>
+  Future<dynamic> sendNote(String body, List<String> to, {String? title}) =>
       _send('POST', '/pushes', body: {'kind': 'note', 'body': body, 'title': ?title, 'to': to});
 
-  Future<void> sendFile(
+  Future<dynamic> push(String id) => _send('GET', '/pushes/$id');
+
+  Future<dynamic> sendFile(
     File file,
     String name,
     String mime,
@@ -220,7 +223,7 @@ class ViaApi {
           .pipe(request.sink as StreamConsumer<List<int>>),
     );
     final response = await http.Response.fromStream(await _client.send(request));
-    _decode(response.statusCode, response.headers, response.body);
+    return _decode(response.statusCode, response.headers, response.body);
   }
 
   void close() => _client.close();
