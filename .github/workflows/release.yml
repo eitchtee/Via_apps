@@ -138,6 +138,10 @@ jobs:
         with:
           ref: ${{ env.TAG }}
 
+      # flutter-action's setup script needs unzip, which the Windows image no longer ships.
+      - name: unzip
+        run: choco install unzip -y --no-progress
+
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
