@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 import 'package:via_native/via_native.dart';
 
@@ -8,6 +8,7 @@ import 'api.dart';
 import 'config.dart';
 import 'history.dart';
 import 'models.dart';
+import 'notify.dart';
 
 enum SendKind { link, file, text }
 
@@ -21,6 +22,12 @@ class OutgoingFile {
 
 /// Loads send targets and sends.
 class Sender {
+  /// The user left while something was being sent. Never true in headless engines.
+  static bool get _uiHidden => switch (WidgetsBinding.instance.lifecycleState) {
+    AppLifecycleState.hidden || AppLifecycleState.paused => true,
+    _ => false,
+  };
+
   /// Your other devices, then accepted contacts. On Android, also refreshes the share
   /// sheet's direct targets with them.
   static Future<List<Target>> targets(Account account) async {
@@ -77,6 +84,8 @@ class Sender {
   }) async {
     final api = account.api();
     final names = {...labels};
+    final keepAlive = Platform.isAndroid && kind == SendKind.file;
+    if (keepAlive) await ViaNative.setUploading(true);
     // One record per push: its file names, the server's PushStatus, or the error shown.
     final pushes = <(List<String>, dynamic, String?)>[];
     try {
@@ -104,7 +113,9 @@ class Sender {
       } catch (e) {
         // The file that failed and the ones never tried share one failed record.
         final unsent = [for (final f in files.skip(pushes.length)) f.name];
-        pushes.add((unsent, null, e is ApiException ? e.message : 'Could not send: $e'));
+        final message = e is ApiException ? e.message : 'Could not send: $e';
+        pushes.add((unsent, null, message));
+        if (_uiHidden) await Notify.message('Could not send ${unsent.join(', ')}', message).catchError((_) {});
         rethrow;
       }
       // Tasker passes bare device ids: name them from the device list.
@@ -152,6 +163,7 @@ class Sender {
         // The send's outcome stands even if keeping a record of it fails.
         debugPrint('Could not save sent history: $e');
       }
+      if (keepAlive) await ViaNative.setUploading(false);
     }
   }
 }

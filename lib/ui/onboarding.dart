@@ -76,8 +76,10 @@ class _OnboardingPageState extends State<OnboardingPage> {
           'This server speaks API version ${info.apiVersion}, this app needs 1.',
         );
       }
+      final server = await api.canonicalServer();
+      if (isUnencrypted(server) && !await _confirmUnencrypted()) return;
       setState(() {
-        _serverUrl = url;
+        _serverUrl = server;
         _step = _Step.signIn;
       });
     } on ApiException catch (e) {
@@ -89,6 +91,27 @@ class _OnboardingPageState extends State<OnboardingPage> {
       if (mounted) setState(() => _busy = false);
     }
   }
+
+  Future<bool> _confirmUnencrypted() async =>
+      mounted &&
+      (await showDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: const Text('Connect without encryption?'),
+              content: const Text(
+                'This server uses http. Anyone on the networks between this device and the server can '
+                'read your password and everything you send or receive.',
+              ),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+                TextButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Connect anyway'),
+                ),
+              ],
+            ),
+          ) ??
+          false);
 
   Future<void> _signIn() async {
     final name = _deviceName.text.trim();

@@ -52,28 +52,39 @@ class _SharePopupState extends State<SharePopup> {
     }
   }
 
-  void _close() => SystemNavigator.pop();
+  /// Closes the popup, or only hides it while it uploads files (ShareActivity).
+  void _leave() => SystemNavigator.pop();
+
+  /// Closes the popup, which also ends an upload.
+  Future<void> _close() async {
+    await ViaNative.setUploading(false);
+    await SystemNavigator.pop();
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: _close, // tapping outside the dialog cancels
-        child: SafeArea(
-          child: Center(
-            child: GestureDetector(
-              onTap: () {}, // don't close when tapping the dialog itself
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 480),
-                child: Card(
-                  margin: const EdgeInsets.all(20),
-                  elevation: 6,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-                    child: SingleChildScrollView(child: _body(theme)),
+    return PopScope(
+      canPop: false, // Android's own "back" would end the upload
+      onPopInvokedWithResult: (_, _) => _leave(),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _leave, // tapping outside the dialog
+          child: SafeArea(
+            child: Center(
+              child: GestureDetector(
+                onTap: () {}, // don't close when tapping the dialog itself
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 480),
+                  child: Card(
+                    margin: const EdgeInsets.all(20),
+                    elevation: 6,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                      child: SingleChildScrollView(child: _body(theme)),
+                    ),
                   ),
                 ),
               ),
@@ -163,7 +174,10 @@ class _SharePopupState extends State<SharePopup> {
             Icon(iconForKind(_switchedKind ?? kind), color: theme.colorScheme.primary),
             const SizedBox(width: 12),
             Expanded(
-              child: Text(titleForKind(_switchedKind ?? kind, files.length), style: theme.textTheme.titleLarge),
+              child: Text(
+                titleForKind(_switchedKind ?? kind, files.length),
+                style: theme.textTheme.titleLarge,
+              ),
             ),
             IconButton(tooltip: 'Cancel', icon: const Icon(Icons.close), onPressed: _close),
           ],
@@ -295,7 +309,11 @@ class _DirectSendState extends State<_DirectSend> {
             ),
             const SizedBox(width: 12),
             Expanded(child: Text(status, style: theme.textTheme.titleMedium)),
-            IconButton(tooltip: 'Close', icon: const Icon(Icons.close), onPressed: widget.onClose),
+            IconButton(
+              tooltip: _sent || error != null ? 'Close' : 'Cancel',
+              icon: const Icon(Icons.close),
+              onPressed: widget.onClose,
+            ),
           ],
         ),
         if (error == null && !_sent) ...[

@@ -4,6 +4,17 @@ import 'package:flutter/services.dart';
 class ViaNative {
   static const _channel = MethodChannel('via_native');
 
+  /// Runs [fn] while no other isolate of the app holds the lock [name]. Not reentrant. A lock
+  /// is released when its engine is destroyed.
+  static Future<T> withLock<T>(String name, Future<T> Function() fn) async {
+    await _channel.invokeMethod('lock', {'name': name});
+    try {
+      return await fn();
+    } finally {
+      await _channel.invokeMethod('unlock', {'name': name});
+    }
+  }
+
   static Future<void> copyText(String text) => _channel.invokeMethod('copyText', {'text': text});
 
   /// Copies the file at [path] to Download/Via and returns its content URI.
@@ -32,6 +43,14 @@ class ViaNative {
 
   /// Opens the system screen to grant [hasAllFilesAccess] (or asks for it on Android 10).
   static Future<void> requestAllFilesAccess() => _channel.invokeMethod('requestAllFilesAccess');
+
+  /// Whether this build can be given [hasAllFilesAccess]; the Google Play one can't.
+  static Future<bool> canRequestAllFilesAccess() async =>
+      await _channel.invokeMethod<bool>('canRequestAllFilesAccess') ?? false;
+
+  /// Keeps the app running, with a notification, while the current activity uploads files.
+  /// Does nothing in background isolates.
+  static Future<void> setUploading(bool on) => _channel.invokeMethod('setUploading', {'on': on});
 
   /// Shows [targets] in the system share sheet as direct targets, most relevant first,
   /// replacing the previous ones. Does nothing before Android 10.

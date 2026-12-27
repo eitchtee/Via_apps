@@ -377,6 +377,7 @@ class _ItemFormState extends _SendFormState<_ItemForm> with WidgetsBindingObserv
   late final _content = TextEditingController(text: values['content'] ?? '');
   late final _title = TextEditingController(text: values['title'] ?? '');
   bool? _fileAccess;
+  bool _canRequestAccess = true;
 
   @override
   void initState() {
@@ -401,7 +402,13 @@ class _ItemFormState extends _SendFormState<_ItemForm> with WidgetsBindingObserv
 
   Future<void> _checkFileAccess() async {
     final access = await ViaNative.hasAllFilesAccess();
-    if (mounted) setState(() => _fileAccess = access);
+    final canRequest = await ViaNative.canRequestAllFilesAccess();
+    if (mounted) {
+      setState(() {
+        _fileAccess = access;
+        _canRequestAccess = canRequest;
+      });
+    }
   }
 
   void _save() {
@@ -482,8 +489,12 @@ class _ItemFormState extends _SendFormState<_ItemForm> with WidgetsBindingObserv
             child: ListTile(
               textColor: theme.colorScheme.onErrorContainer,
               title: const Text('Via can\'t read your files'),
-              subtitle: const Text('To send files by path, allow Via to access all files.'),
-              trailing: TextButton(onPressed: ViaNative.requestAllFilesAccess, child: const Text('Allow')),
+              subtitle: Text(
+                _canRequestAccess ? 'To send files by path, allow Via to access all files.' : Tasker.noFileAccess,
+              ),
+              trailing: _canRequestAccess
+                  ? TextButton(onPressed: ViaNative.requestAllFilesAccess, child: const Text('Allow'))
+                  : null,
             ),
           ),
         _buttons(onSave: canSave ? _save : null),

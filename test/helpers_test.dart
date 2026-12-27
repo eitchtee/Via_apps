@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:via_app/src/api.dart';
 import 'package:via_app/src/platform.dart';
@@ -31,10 +33,40 @@ void main() {
     expect(singleLink('https://a.com https://b.com'), isNull);
   });
 
+  test('only the server saying the token is invalid signs out', () {
+    expect(ApiException(401, 'invalid_token', '').isUnauthorized, isTrue);
+    expect(ApiException(401, 'http_error', '').isUnauthorized, isFalse);
+  });
+
+  test('received files are marked as downloaded on Windows', () async {
+    final dir = await Directory.systemTemp.createTemp('via_mark_test');
+    addTearDown(() => dir.delete(recursive: true));
+    final path = '${dir.path}\\a.txt';
+    await File(path).writeAsString('hello');
+    await LocalActions.markFromInternet(path);
+    expect(await File('$path:Zone.Identifier').readAsString(), contains('ZoneId=3'));
+    expect(await File(path).readAsString(), 'hello');
+  }, skip: !Platform.isWindows);
+
+  test('http servers count as unencrypted, except on this device', () {
+    expect(isUnencrypted('http://192.168.1.5:8080'), isTrue);
+    expect(isUnencrypted('http://localhost.example.com'), isTrue);
+    expect(isUnencrypted('https://via.example.com'), isFalse);
+    expect(isUnencrypted('http://localhost:8080'), isFalse);
+    expect(isUnencrypted('http://127.0.0.1:8080'), isFalse);
+  });
+
+  test('programs and scripts are not opened', () {
+    expect(LocalActions.runsCode(r'C:\Downloads\Via\setup.EXE'), isTrue);
+    expect(LocalActions.runsCode('photo.jpg.js'), isTrue);
+    expect(LocalActions.runsCode('report.pdf'), isFalse);
+  });
+
   test('sanitizeFileName', () {
     expect(LocalActions.sanitizeFileName('../../etc/passwd'), '_.._etc_passwd');
     expect(LocalActions.sanitizeFileName('a<b>:c.txt'), 'a_b__c.txt');
     expect(LocalActions.sanitizeFileName('CON.txt'), '_CON.txt');
+    expect(LocalActions.sanitizeFileName('photo\u202egpj.exe'), 'photogpj.exe');
     expect(LocalActions.sanitizeFileName('...'), 'file');
     expect(LocalActions.sanitizeFileName('report. '), 'report');
     expect(LocalActions.sanitizeFileName('${'x' * 300}.pdf').length, 180);

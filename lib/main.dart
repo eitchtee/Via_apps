@@ -101,7 +101,7 @@ Future<void> taskerSendMain() async {
 void callbackDispatcher() {
   Workmanager().executeTask((task, input) async {
     await Notify.init();
-    await AndroidBackground.registerPush();
+    await AndroidBackground.registerPush(verify: true);
     await Receiver.sync();
     return true;
   });
@@ -156,7 +156,7 @@ class _ViaAppState extends State<ViaApp> with WidgetsBindingObserver {
     unawaited(Receiver.sync());
     await Notify.requestPermission();
     await AndroidBackground.schedule();
-    await AndroidBackground.registerPush();
+    await AndroidBackground.registerPush(verify: true);
     // Refreshes the share sheet's direct targets.
     final account = _account;
     if (Platform.isAndroid && account != null) {

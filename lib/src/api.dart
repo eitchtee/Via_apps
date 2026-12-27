@@ -14,8 +14,9 @@ class ApiException implements Exception {
   final String message;
   final Duration? retryAfter;
 
-  /// The device was removed or its token rotated: sign out.
-  bool get isUnauthorized => status == 401;
+  /// The device was removed or its token rotated: sign out. Any other 401 comes from
+  /// something in front of the server.
+  bool get isUnauthorized => status == 401 && code == 'invalid_token';
 
   @override
   String toString() => message;
@@ -29,6 +30,12 @@ String normalizeServerUrl(String input) {
     url = url.substring(0, url.length - 1);
   }
   return url;
+}
+
+/// Whether a password sent to [server] could be read on the way: plain http, not to this device.
+bool isUnencrypted(String server) {
+  final uri = Uri.parse(server);
+  return uri.isScheme('http') && !const {'localhost', '127.0.0.1', '::1'}.contains(uri.host);
 }
 
 /// Thin client for the Via HTTP API (v1). See the server's docs/api.md.
@@ -88,6 +95,20 @@ class ViaApi {
   // --- setup ----------------------------------------------------------------------------
 
   Future<ServerInfo> info() async => ServerInfo.fromJson(await _send('GET', '/info'));
+
+  /// The server's address after redirects, e.g. from http to https. A password sent to the
+  /// address before them would travel unencrypted.
+  Future<String> canonicalServer() async {
+    final response = await _client.send(http.Request('GET', _uri('/info'))).timeout(const Duration(seconds: 30));
+    await response.stream.drain<void>();
+    if (response case http.BaseResponseWithUrl(:final url)) {
+      const path = '/v1/info';
+      final to = '$url';
+      final downgrade = server.startsWith('https:') && !url.isScheme('https');
+      if (url.hasAuthority && to.endsWith(path) && !downgrade) return to.substring(0, to.length - path.length);
+    }
+    return server;
+  }
 
   /// Returns a session token.
   Future<String> login(String username, String password) async =>
@@ -212,18 +233,36 @@ class ViaApi {
       ..headers['Content-Type'] = mime
       ..contentLength = total;
     var sent = 0;
+    // Without a limit, a connection that died while the app was frozen never ends.
+    final stalled = Completer<http.StreamedResponse>();
+    Timer? idle;
+    void progress() {
+      idle?.cancel();
+      idle = Timer(const Duration(minutes: 5), () {
+        if (!stalled.isCompleted) stalled.completeError(ApiException(0, 'stalled', 'The upload stalled'));
+      });
+    }
+
+    progress();
     unawaited(
       file
           .openRead()
           .map((chunk) {
             sent += chunk.length;
+            progress();
             onProgress?.call(sent, total);
             return chunk;
           })
           .pipe(request.sink as StreamConsumer<List<int>>),
     );
-    final response = await http.Response.fromStream(await _client.send(request));
-    return _decode(response.statusCode, response.headers, response.body);
+    try {
+      final response = await http.Response.fromStream(
+        await Future.any([_client.send(request), stalled.future]),
+      ).timeout(const Duration(minutes: 5));
+      return _decode(response.statusCode, response.headers, response.body);
+    } finally {
+      idle?.cancel();
+    }
   }
 
   void close() => _client.close();

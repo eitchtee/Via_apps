@@ -26,7 +26,7 @@ class LocalActions {
     }
   }
 
-  /// Moves a downloaded [temp] file into the Downloads folder (Download/Via on Android)
+  /// Moves a downloaded [temp] file into the Via folder in Downloads
   /// and returns where it ended up.
   static Future<String> saveDownload(File temp, String name, String mime) async {
     final safe = sanitizeFileName(name);
@@ -35,7 +35,8 @@ class LocalActions {
       await temp.delete();
       return uri;
     }
-    final dir = await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
+    final downloads = await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
+    final dir = Directory(p.join(downloads.path, 'Via'));
     await dir.create(recursive: true);
     final target = _unique(dir.path, safe);
     try {
@@ -44,7 +45,17 @@ class LocalActions {
       await temp.copy(target); // different volume
       await temp.delete();
     }
+    if (Platform.isWindows) await markFromInternet(target);
     return target;
+  }
+
+  /// Adds Windows' "Mark of the Web", so SmartScreen and Office treat the file as a download.
+  static Future<void> markFromInternet(String path) async {
+    try {
+      await File('$path:Zone.Identifier').writeAsString('[ZoneTransfer]\r\nZoneId=3\r\n');
+    } on FileSystemException {
+      // Only NTFS has room for it.
+    }
   }
 
   static String _unique(String dir, String name) {
@@ -62,8 +73,23 @@ class LocalActions {
       return ViaNative.openFile(location, mime ?? '*/*');
     }
     if (!File(location).existsSync()) return false;
+    if (runsCode(location)) return showInFolder(location);
     return launchUrl(Uri.file(location));
   }
+
+  /// Whether opening the file on Windows can run what is in it. Those are only shown in their
+  /// folder, so running one is always the user's own doing.
+  static bool runsCode(String name) => _codeExtensions.contains(p.extension(name).toLowerCase());
+
+  static final _codeExtensions = {
+    for (final e
+        in ('exe com scr pif bat cmd ps1 psm1 ps1xml psc1 vb vbs vbe js jse ws wsf wsh wsc sct hta '
+                'msi msp mst msc msix msixbundle appx appxbundle appinstaller application appref-ms gadget '
+                'cpl dll ocx sys drv reg inf lnk url scf library-ms search-ms settingcontent-ms '
+                'chm hlp iso img vhd vhdx jar jnlp py pyw pyz rb pl sh ade adp mde xll wll rdp diagcab theme themepack')
+            .split(' '))
+      '.$e',
+  };
 
   /// Shows the file in Explorer on Windows. On Android, opens the folder received files
   /// are saved to, since the file itself can't be highlighted.
@@ -76,7 +102,9 @@ class LocalActions {
   /// A file name that is safe on Windows and Android: no path separators, reserved
   /// characters or reserved names, and not too long.
   static String sanitizeFileName(String name) {
-    var s = name.replaceAll(RegExp(r'[\x00-\x1f<>:"/\\|?*]'), '_').trim();
+    // Direction marks can make "gpj.exe" look like "exe.jpg".
+    var s = name.replaceAll(RegExp(r'[\u200e\u200f\u202a-\u202e\u2066-\u2069]'), '');
+    s = s.replaceAll(RegExp(r'[\x00-\x1f<>:"/\\|?*]'), '_').trim();
     s = s.replaceAll(RegExp(r'^[. ]+|[. ]+$'), '');
     if (s.isEmpty) s = 'file';
     final stem = p.basenameWithoutExtension(s).toUpperCase();

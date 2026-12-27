@@ -6,6 +6,28 @@ import 'package:path/path.dart' as p;
 import 'package:via_app/src/history.dart';
 
 void main() {
+  test('history: limited in size, and an unreadable file is kept', () async {
+    final dir = History.testDir = await Directory.systemTemp.createTemp('via_history_test');
+    addTearDown(() => dir.delete(recursive: true));
+    final maxText = History.maxText;
+    History.maxText = 25;
+    addTearDown(() => History.maxText = maxText);
+
+    HistoryEntry note(int i, String body) =>
+        HistoryEntry(id: '$i', kind: 'note', receivedAt: DateTime.utc(2026, 1, 1, 0, i), from: 'Phone', body: body);
+    for (var i = 0; i < 4; i++) {
+      await History.put(note(i, 'x' * 10), handled: true);
+    }
+    expect([for (final e in await History.entries()) e.id], ['3', '2']);
+    await History.put(note(4, 'x' * 100), handled: true);
+    expect([for (final e in await History.entries()) e.id], ['4']);
+
+    await File(p.join(dir.path, 'history.json')).writeAsString('{"entries": [');
+    await History.put(note(5, 'x'), handled: true);
+    expect(await File(p.join(dir.path, 'history.json.corrupt')).readAsString(), '{"entries": [');
+    expect([for (final e in await History.entries()) e.id], ['5']);
+  });
+
   test('sent history: newest first, kept across reads, bounded, clearable', () async {
     History.testDir = await Directory.systemTemp.createTemp('via_history_test');
     addTearDown(() => History.testDir!.delete(recursive: true));

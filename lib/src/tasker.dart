@@ -62,6 +62,9 @@ class Tasker {
     }
   }
 
+  static const noFileAccess =
+      'Via from Google Play can\'t send files from Tasker. The APK from Via\'s GitHub releases can.';
+
   static Future<String?> _sendItem(Account account, List<String> to, Map<String, String> values) async {
     final content = values['content'] ?? '';
     final title = values['title']?.trim();
@@ -74,17 +77,23 @@ class Tasker {
         if (paths.isEmpty) return 'No file to send';
         final files = <OutgoingFile>[];
         for (final path in paths) {
-          final file = File(path);
+          var file = File(path);
           try {
+            // The path can come from a variable; Via's own files must not be sent.
+            file = File(await file.resolveSymbolicLinks());
+            if (!file.path.startsWith('/storage/') && !file.path.startsWith('/mnt/')) {
+              return 'Cannot send $path: only files in shared storage can be sent';
+            }
             // Opening, not just exists(): without access a file can be seen but not read.
             await (await file.open()).close();
           } on FileSystemException catch (e) {
             if (!await file.exists()) return 'File not found: $path';
+            if (!await ViaNative.canRequestAllFilesAccess()) return noFileAccess;
             return await ViaNative.hasAllFilesAccess()
                 ? 'Cannot read $path: ${e.osError?.message ?? e.message}'
                 : 'Cannot read $path: allow Via to access all files (open the action in Tasker)';
           }
-          files.add(OutgoingFile(path, p.basename(path), await file.length()));
+          files.add(OutgoingFile(file.path, p.basename(path), await file.length()));
         }
         await Sender.send(account, SendKind.file, to, files: files);
       default:

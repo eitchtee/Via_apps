@@ -28,6 +28,12 @@ class TaskerActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Tasker.ACTION_FIRE_SETTING) return
         val bundle = intent.getBundleExtra(Tasker.EXTRA_BUNDLE) ?: return
+        if (!Tasker.isGranted(context, bundle)) {
+            Tasker.completionUri(intent)?.let {
+                Tasker.signalFinish(context, it, "Open this action in Tasker and save it again, so Via knows you set it up")
+            }
+            return
+        }
         // The values can be long (text, many params), more than WorkManager's 10 KB of
         // input, so they wait in a file.
         val values = JSONObject()

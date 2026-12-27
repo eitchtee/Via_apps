@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:via_native/via_native.dart';
 
 /// A received item, as kept in the local history.
 class HistoryEntry {
@@ -23,6 +24,7 @@ class HistoryEntry {
     this.location,
     this.status = 'ok',
     this.error,
+    this.attempts = 0,
   });
 
   factory HistoryEntry.fromJson(Map<String, dynamic> j) => HistoryEntry(
@@ -40,6 +42,7 @@ class HistoryEntry {
     location: j['location'] as String?,
     status: j['status'] as String? ?? 'ok',
     error: j['error'] as String?,
+    attempts: j['attempts'] as int? ?? 0,
   );
 
   Map<String, dynamic> toJson() => {
@@ -57,6 +60,7 @@ class HistoryEntry {
     'location': location,
     'status': status,
     'error': error,
+    'attempts': attempts,
   };
 
   final String id;
@@ -79,6 +83,9 @@ class HistoryEntry {
   /// `ok`, `failed` (will be retried) or `gone` (the file expired or was recalled).
   final String status;
   final String? error;
+
+  /// Failed downloads so far.
+  final int attempts;
 }
 
 /// A push this client sent (or failed to send), as kept in the local history.
@@ -228,6 +235,10 @@ class SentDelivery {
 class History {
   static const _maxEntries = 500;
   static const _maxHandled = 2000;
+
+  /// Characters of text kept in each list. The whole file is read and written at once.
+  @visibleForTesting
+  static int maxText = 4 * 1024 * 1024;
   static final _changes = StreamController<void>.broadcast();
   static Future<void> _queue = Future.value();
 
@@ -243,11 +254,27 @@ class History {
   }
 
   static Future<Map<String, dynamic>> _read() async {
-    try {
-      final file = await _file();
-      if (await file.exists()) return jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-    } catch (_) {}
+    final file = await _file();
+    if (await file.exists()) {
+      final text = await file.readAsString();
+      try {
+        return jsonDecode(text) as Map<String, dynamic>;
+      } catch (_) {
+        // The next write replaces the file: keep what is there.
+        await file.copy('${file.path}.corrupt');
+      }
+    }
     return {'entries': [], 'handled': [], 'sent': []};
+  }
+
+  /// The newest entries that fit the limits, and always at least one.
+  static List<dynamic> _newest(Iterable<dynamic> entries) {
+    var text = 0;
+    var count = 0;
+    return entries.take(_maxEntries).takeWhile((e) {
+      text += (e['body'] as String? ?? '').length;
+      return count++ == 0 || text <= maxText;
+    }).toList();
   }
 
   static Future<void> _write(Map<String, dynamic> data) async {
@@ -258,7 +285,7 @@ class History {
   }
 
   static Future<T> _locked<T>(Future<T> Function() fn) {
-    final result = _queue.then((_) => fn());
+    final result = _queue.then((_) => Platform.isAndroid ? ViaNative.withLock('history', fn) : fn());
     _queue = result.then((_) {}, onError: (_) {});
     return result;
   }
@@ -275,7 +302,7 @@ class History {
     final data = await _read();
     final entries = (data['entries'] as List).where((e) => e['id'] != entry.id).toList()
       ..insert(0, entry.toJson());
-    data['entries'] = entries.take(_maxEntries).toList();
+    data['entries'] = _newest(entries);
     if (handled) {
       final ids = (data['handled'] as List)
         ..remove(entry.id)
@@ -314,8 +341,7 @@ class History {
 
   static Future<void> putSent(SentEntry entry) => _locked(() async {
     final data = await _read();
-    // Bounded: only the newest _maxEntries sent pushes are kept.
-    data['sent'] = [entry.toJson(), ...data['sent'] as List? ?? const []].take(_maxEntries).toList();
+    data['sent'] = _newest([entry.toJson(), ...data['sent'] as List? ?? const []]);
     await _write(data);
     _changes.add(null);
   });
@@ -340,6 +366,8 @@ class History {
 
   static Future<void> wipe() => _locked(() async {
     await _write({'entries': [], 'handled': [], 'sent': []});
+    final corrupt = File('${(await _file()).path}.corrupt');
+    if (await corrupt.exists()) await corrupt.delete();
     _changes.add(null);
   });
 }

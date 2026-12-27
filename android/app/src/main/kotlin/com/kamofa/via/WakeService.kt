@@ -12,6 +12,11 @@ class WakeService : FirebaseMessagingService() {
         WakeWorker.enqueue(this)
     }
 
+    // FCM dropped the wakes stored for this device because there were too many.
+    override fun onDeletedMessages() {
+        WakeWorker.enqueue(this)
+    }
+
     override fun onNewToken(token: String) {
         WakeWorker.enqueue(this)
     }

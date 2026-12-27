@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:via_native/via_native.dart';
 
 import 'api.dart';
 import 'command.dart';
@@ -41,10 +42,15 @@ class Receiver {
   static Future<void> _loop() async {
     do {
       _again = false;
-      final account = await Account.load();
-      if (account == null) return;
       try {
-        await _syncOnce(account);
+        // On Android, background engines sync too: two at once would mix up their downloads.
+        final signedIn = Platform.isAndroid
+            ? await ViaNative.withLock('sync', _syncAccount)
+            : await _syncAccount();
+        if (!signedIn) {
+          onSignedOut?.call(); // maybe by another engine
+          return;
+        }
       } on ApiException catch (e) {
         if (e.isUnauthorized) {
           await signedOut();
@@ -56,8 +62,16 @@ class Receiver {
     } while (_again);
   }
 
+  static Future<bool> _syncAccount() async {
+    final account = await Account.load();
+    if (account == null) return false;
+    await _syncOnce(account);
+    return true;
+  }
+
   static Future<void> signedOut() async {
     await Account.clear();
+    await History.wipe();
     await Notify.message('Via: signed out', 'This device was removed from your Via account.');
     onSignedOut?.call();
   }
@@ -115,7 +129,7 @@ class Receiver {
   /// Returns true when the item may be acked.
   static Future<bool> _handle(ViaApi api, InboxItem item, String from) async {
     final fromContact = item.sender != null;
-    HistoryEntry base(String status, {String? kind, String? location, String? error}) => HistoryEntry(
+    HistoryEntry base(String status, {String? kind, String? location, String? error, int attempts = 0}) => HistoryEntry(
       id: item.id,
       kind: kind ?? item.kind,
       receivedAt: DateTime.now(),
@@ -130,7 +144,17 @@ class Receiver {
       location: location,
       status: status,
       error: error,
+      attempts: attempts,
     );
+
+    Future<bool> failed(String error) async {
+      // Counted in the history, as each background sync starts from nothing.
+      final attempts = ((await History.get(item.id))?.attempts ?? 0) + 1;
+      final entry = base('failed', error: error, attempts: attempts);
+      await History.put(entry, handled: false);
+      if (attempts == 3) await Notify.item(entry, action: 'Retry from the history');
+      return false;
+    }
 
     switch (item.kind) {
       case 'link':
@@ -194,13 +218,9 @@ class Receiver {
           return true;
         } on ApiException catch (e) {
           if (e.isUnauthorized) rethrow;
-          await History.put(base('failed', error: e.message), handled: false);
-          return false;
+          return failed(e.message);
         } catch (e) {
-          final entry = base('failed', error: 'Download failed: $e');
-          await History.put(entry, handled: false);
-          if ((_failures[item.id] ?? 0) >= 2) await Notify.item(entry, action: 'Retry from the history');
-          return false;
+          return failed('Download failed: $e');
         }
     }
     // Unknown kind from a newer server: keep it out of the way.

@@ -28,19 +28,21 @@ class ServerInfo {
 }
 
 class Device {
-  Device({required this.id, required this.name, required this.type, this.current = false});
+  Device({required this.id, required this.name, required this.type, this.current = false, this.pushProvider});
 
   factory Device.fromJson(Map<String, dynamic> json) => Device(
     id: json['id'] as String,
     name: json['name'] as String,
     type: json['type'] as String? ?? 'other',
     current: json['current'] as bool? ?? false,
+    pushProvider: json['push_provider'] as String?,
   );
 
   final String id;
   final String name;
   final String type;
   final bool current;
+  final String? pushProvider;
 }
 
 class Contact {
@@ -112,7 +114,10 @@ class InboxItem {
     sourceDeviceId: json['source_device_id'] as String?,
     sender: json['sender'] as String?,
     title: json['title'] as String?,
-    body: json['body'] as String?,
+    body: switch (json['body']) {
+      final String s when s.isNotEmpty => s,
+      _ => null,
+    }, // the web UI sends ''
     url: json['url'] as String?,
     file: json['file'] == null ? null : InboxFile.fromJson(json['file'] as Map<String, dynamic>),
   );

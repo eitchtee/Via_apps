@@ -84,6 +84,7 @@ class SendCommandEditActivity : TaskerEditActivity() {
         val params = (0 until (bundle.getString("param_count")?.toIntOrNull() ?: 0)).map { "param$it" }
         // Tasker replaces variables in these before firing.
         bundle.putString(Tasker.BUNDLE_VARIABLE_REPLACE_KEYS, (listOf("command") + params).joinToString(" "))
+        bundle.putString(Tasker.GRANT, Tasker.grant(this, bundle))
         // Run synchronously, so the task waits for the send and sees a failure.
         result.putExtra(Tasker.EXTRA_REQUESTED_TIMEOUT, TaskerSendWorker.timeoutMs(bundle).toInt() + 10_000)
     }
@@ -95,6 +96,7 @@ class SendItemEditActivity : TaskerEditActivity() {
 
     override fun complete(result: Intent, bundle: Bundle) {
         bundle.putString(Tasker.BUNDLE_VARIABLE_REPLACE_KEYS, "content title")
+        bundle.putString(Tasker.GRANT, Tasker.grant(this, bundle))
         result.putExtra(Tasker.EXTRA_REQUESTED_TIMEOUT, TaskerSendWorker.timeoutMs(bundle).toInt() + 10_000)
     }
 }

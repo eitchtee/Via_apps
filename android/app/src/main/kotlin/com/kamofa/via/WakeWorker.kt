@@ -8,6 +8,7 @@ import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 
@@ -23,15 +24,20 @@ class WakeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         Headless.foregroundInfo(applicationContext, "Checking for new items")
 
     companion object {
+        /** Blocks for a moment, so not for the main thread. */
         fun enqueue(context: Context) {
+            val manager = WorkManager.getInstance(context)
+            // A sync that hasn't started yet will fetch this item too.
+            val waiting = manager.getWorkInfosForUniqueWork("via-wake").get()
+                .any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED }
+            if (waiting) return
             val request = OneTimeWorkRequestBuilder<WakeWorker>()
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 // Without it, Android blocks the network for a background app's job.
                 .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
                 .build()
             // APPEND_OR_REPLACE: a wake during a running sync queues exactly one more.
-            WorkManager.getInstance(context)
-                .enqueueUniqueWork("via-wake", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            manager.enqueueUniqueWork("via-wake", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
         }
     }
 }

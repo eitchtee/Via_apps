@@ -50,6 +50,11 @@ android {
         versionName = flutter.versionName
     }
 
+    // Google Play only allows "All files access" for apps like file managers.
+    if (project.hasProperty("play")) {
+        sourceSets.getByName("release").manifest.srcFile("src/play/AndroidManifest.xml")
+    }
+
     signingConfigs {
         if (releaseStoreFile != null) {
             create("release") {

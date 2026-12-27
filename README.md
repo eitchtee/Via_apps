@@ -4,9 +4,10 @@ A Flutter client for [Via](../Via), the self-hosted way to send links, text and 
 your devices.
 
 - **Receive**: links open in the browser, text is copied to the clipboard, and files are saved
-  to Downloads (`Download/Via` on Android). Every item shows a notification and is kept in a
+  to `Downloads/Via`. Every item shows a notification and is kept in a
   local history.
 - **Send**: send a link, one or more files, or some text to any of your devices and contacts.
+  On Android, uploads go on, with a notification, when you leave the app.
 - **Share target (Android)**: share anything to Via and a popup over the current app asks
   which devices to send it to. Links, text and files are told apart automatically, and a
   link can be sent as text instead so it doesn't open on arrival. On Android 10+, your devices
@@ -21,7 +22,8 @@ your devices.
 On first start the app asks for your server's address, then your username, password and a
 name for this device. The password is only used to register the device: the app keeps the
 device token (in the Android Keystore / Windows Credential Manager), never the password or a
-session. The device can be renamed later in *Settings*.
+session. The device can be renamed later in *Settings*. The app asks before it connects to a
+server that uses plain `http`.
 
 ## Building
 
@@ -37,6 +39,10 @@ flutter build apk --release           # build/app/outputs/flutter-apk/app-releas
 ```
 
 Android needs Android 10 (API 29) or newer.
+
+For Google Play, `flutter build appbundle --release -P play=true` leaves out *All files access*,
+which Play doesn't allow for apps like this. Only sending files from Tasker needs it (on Android
+11+).
 
 ### Signing (Android)
 
@@ -65,7 +71,7 @@ iscc /DAppVersion=1.2.3 windows/installer/via.iss    # build/installer/Via-1.2.3
 
 Publishing a GitHub release runs `.github/workflows/release.yml`. It runs the analyzer and
 tests, then builds and attaches `Via-<version>-windows-setup.exe` and
-`Via-<version>-android.apk`. The tag is the version (`v1.2.3`); the Android `versionCode` is
+`Via-<version>-android.apk`, plus `Via-<version>-google-play.aab` when there is a keystore. The tag is the version (`v1.2.3`); the Android `versionCode` is
 derived from it, so versions must only go up. It can also be re-run for an existing tag from
 the Actions tab.
 
@@ -133,6 +139,10 @@ Via is a Tasker plugin with:
 
 Both actions wait for the send; on failure they error with `%errmsg` set.
 
+Each action carries a proof that it was set up on Via's screen, tied to the devices it sends to,
+so other apps can't make Via send. Actions saved before this was added fail until you open them in
+Tasker and save them again, as do all actions after Via's data is cleared or it's reinstalled.
+
 The event is fired with Tasker's `REQUEST_QUERY` broadcast and the command as pass-through
 data (`ViaNative.requestTaskerQuery`, `CommandQueryReceiver`). Both actions go through
 `TaskerActionReceiver`, which enqueues a `TaskerSendWorker` that sends from a headless Flutter
@@ -144,7 +154,7 @@ engine (`taskerSendMain`). The configuration screens are drawn by Flutter (`task
 The app follows Via's [client guide](../Via/docs/clients.md):
 
 - It registers as a device of type `android` or `desktop` and stores only its device token. A
-  `401` signs it out.
+  `401` signs it out and deletes the local history.
 - While running (always on Windows, in the foreground on Android) it keeps
   `GET /v1/inbox/events` open and syncs on `ready` and `push`, reconnecting with backoff and
   treating 60 s of silence as a dead connection.
@@ -156,7 +166,9 @@ The app follows Via's [client guide](../Via/docs/clients.md):
 - Only `https` links from your own devices open automatically. Links from contacts, plain
   `http` links, and links that arrive while the Android app is in the background wait for a
   tap on the notification. Text from contacts isn't copied automatically.
-- File names are sanitized before saving.
+- File names are sanitized before saving. On Windows, programs and scripts are shown in their folder
+  instead of being opened.
+- Android backups and transfers to a new phone leave Via out: sign in again there.
 
 On Windows the app lives in the tray: closing the window hides it, *Quit* is in the tray menu,
 and *Settings → Start with Windows* launches it hidden at login. A second launch shows the

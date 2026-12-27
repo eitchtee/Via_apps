@@ -54,10 +54,42 @@ class ViaNativePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel.setMethodCallHandler(null)
+        UploadService.stop(this)
+        for (lock in locks.values) {
+            lock.waiting.removeAll { it.first === this }
+            if (lock.owner === this) release(lock)
+        }
+    }
+
+    /** Engines share one process, but Dart has no lock that works between their isolates. */
+    private class Lock {
+        var owner: ViaNativePlugin? = null
+        val waiting = ArrayDeque<Pair<ViaNativePlugin, Result>>()
+    }
+
+    // Only used on the main thread.
+    private fun acquire(lock: Lock, result: Result) {
+        if (lock.owner == null) {
+            lock.owner = this
+            result.success(null)
+        } else {
+            lock.waiting.addLast(this to result)
+        }
+    }
+
+    private fun release(lock: Lock) {
+        val next = lock.waiting.removeFirstOrNull()
+        lock.owner = next?.first
+        next?.second?.success(null)
     }
 
     override fun onMethodCall(call: MethodCall, result: Result) {
         when (call.method) {
+            "lock" -> acquire(locks.getOrPut(call.argument<String>("name")!!) { Lock() }, result)
+            "unlock" -> {
+                release(locks.getValue(call.argument<String>("name")!!))
+                result.success(null)
+            }
             "copyText" -> {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("Via", call.argument<String>("text")))
@@ -91,7 +123,18 @@ class ViaNativePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 requestTaskerQuery(call.argument<String>("activity")!!, call.argument<Map<String, Any?>>("data")!!)
                 result.success(null)
             }
+            "setUploading" -> {
+                // No activity: a background worker, which has its own way to keep running.
+                val activity = activity
+                if (call.argument<Boolean>("on")!!) {
+                    if (activity != null) UploadService.start(this, activity)
+                } else {
+                    UploadService.stop(this)
+                }
+                result.success(null)
+            }
             "hasAllFilesAccess" -> result.success(hasAllFilesAccess())
+            "canRequestAllFilesAccess" -> result.success(canRequestAllFilesAccess())
             "requestAllFilesAccess" -> {
                 requestAllFilesAccess()
                 result.success(null)
@@ -103,7 +146,7 @@ class ViaNativePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             "reportShareTargetUsed" -> {
                 if (Build.VERSION.SDK_INT >= 29) {
                     val sm = context.getSystemService(ShortcutManager::class.java)
-                    call.argument<List<String>>("ids")!!.forEach { sm.reportShortcutUsed(it) }
+                    call.argument<List<String>>("ids")!!.forEach { sm.reportShortcutUsed(shortcutId(it)) }
                 }
                 result.success(null)
             }
@@ -142,6 +185,13 @@ class ViaNativePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     is List<*> -> putStringArrayList(key, ArrayList(value.map { it.toString() }))
                 }
             }
+            putString(
+                "signature",
+                CommandSignature.sign(
+                    context, getString("command"), getString("from"), getString("raw"),
+                    getStringArrayList("params").orEmpty(),
+                ),
+            )
             putInt("net.dinglisch.android.tasker.MESSAGE_ID", Random.nextInt())
         }
         context.sendBroadcast(
@@ -157,6 +207,12 @@ class ViaNativePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         } else {
             context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         }
+
+    /** The Google Play build doesn't ask for it (src/play/AndroidManifest.xml in the app). */
+    private fun canRequestAllFilesAccess(): Boolean =
+        Build.VERSION.SDK_INT < 30 ||
+            context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+                .requestedPermissions.orEmpty().contains(Manifest.permission.MANAGE_EXTERNAL_STORAGE)
 
     private fun requestAllFilesAccess() {
         if (Build.VERSION.SDK_INT >= 30) {
@@ -179,13 +235,16 @@ class ViaNativePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         val sm = context.getSystemService(ShortcutManager::class.java)
         val open = context.packageManager.getLaunchIntentForPackage(context.packageName)!!
         val shortcuts = targets.take(sm.maxShortcutCountPerActivity).mapIndexed { i, t ->
-            ShortcutInfo.Builder(context, t["id"]!!)
+            ShortcutInfo.Builder(context, shortcutId(t["id"]!!))
                 .setShortLabel(t["label"]!!)
                 .setIcon(targetIcon(t["type"]))
                 .setCategories(setOf(SHARE_CATEGORY))
                 .setLongLived(true)
                 .setRank(i)
-                .setExtras(PersistableBundle().apply { putString("type", t["type"]) })
+                .setExtras(PersistableBundle().apply {
+                    putString("target", t["id"])
+                    putString("type", t["type"])
+                })
                 .setIntent(open) // required, though shares go to ShareActivity
                 .build()
         }
@@ -226,8 +285,14 @@ class ViaNativePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             put(MediaStore.Downloads.RELATIVE_PATH, "Download/Via")
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
-        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: throw IllegalStateException("MediaStore insert failed")
+        fun insert(): Uri? = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        // MediaStore only makes about 30 variations of a name, then fails.
+        val uri = runCatching { insert() }.getOrNull() ?: run {
+            val file = File(name)
+            val ext = if (file.extension.isEmpty()) "" else ".${file.extension}"
+            values.put(MediaStore.Downloads.DISPLAY_NAME, "${file.nameWithoutExtension}-${System.currentTimeMillis()}$ext")
+            insert()
+        } ?: throw IllegalStateException("MediaStore insert failed")
         try {
             resolver.openOutputStream(uri)!!.use { out -> File(path).inputStream().use { it.copyTo(out) } }
             values.clear()
@@ -276,18 +341,21 @@ class ViaNativePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         }
         val dir = File(context.cacheDir, "share").apply { deleteRecursively(); mkdirs() }
         val files = uris.mapIndexedNotNull { i, uri -> copyToCache(uri, File(dir, i.toString())) }
-        val target = intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID)
-        val shortcut = target?.let { findShareTarget(it) }
+        val shortcut = intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID)?.let { findShareTarget(it) }
         return mapOf(
             "text" to intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
             "subject" to intent.getStringExtra(Intent.EXTRA_SUBJECT),
             "files" to files,
-            // Set when the user picked one of the share sheet's direct targets.
-            "target" to target,
+            // Set when the user picked one of the share sheet's direct targets. Never taken from
+            // the intent itself: any app can start ShareActivity.
+            "target" to shortcut?.extras?.getString("target"),
             "targetLabel" to shortcut?.shortLabel?.toString(),
             "targetType" to shortcut?.extras?.getString("type"),
         )
     }
+
+    /** Targets are sent to without asking, so other apps must not be able to guess their ids. */
+    private fun shortcutId(target: String): String = CommandSignature.hmac(context, "shortcut:$target")
 
     /** One of the share targets published by [setShareTargets], if still there. */
     private fun findShareTarget(id: String): ShortcutInfo? {
@@ -302,6 +370,10 @@ class ViaNativePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     }
 
     private fun copyToCache(uri: Uri, dir: File): Map<String, Any>? {
+        // Opened with Via's own access: a file: URI, or one of Via's providers, could point at
+        // Via's private files.
+        val own = uri.authority?.substringAfterLast('@')?.startsWith(context.packageName) == true
+        if (uri.scheme != "content" || own) return null
         val resolver = context.contentResolver
         var name: String? = null
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
@@ -330,6 +402,8 @@ class ViaNativePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         else getParcelableArrayListExtra(key)
 
     companion object {
+        private val locks = HashMap<String, Lock>()
+
         /** Matches the share-target category in the app's res/xml/shortcuts.xml. */
         private const val SHARE_CATEGORY = "com.kamofa.via.category.SHARE_TARGET"
     }

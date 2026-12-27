@@ -130,8 +130,9 @@ class AndroidBackground {
   }
 
   /// Registers the FCM token with the server when it changed. No-op without Firebase or
-  /// when the server has no relay configured.
-  static Future<void> registerPush({bool force = false}) async {
+  /// when the server has no relay configured. [verify] also asks the server whether it still
+  /// has the registration, as it drops one the relay reports gone.
+  static Future<void> registerPush({bool verify = false}) async {
     if (!Platform.isAndroid) return;
     final account = await Account.load();
     if (account == null) return;
@@ -143,9 +144,11 @@ class AndroidBackground {
     }
     if (token == null) return;
     final key = '${account.deviceId}:$token';
-    if (!force && await Prefs.getString('push_registration') == key) return;
+    final registered = await Prefs.getString('push_registration') == key;
+    if (registered && !verify) return;
     final api = account.api();
     try {
+      if (registered && (await api.me()).pushProvider == 'fcm_relay') return;
       final info = await api.info();
       if (!info.features.contains('fcm_relay')) return;
       await api.setPushProvider('fcm_relay', token: token);

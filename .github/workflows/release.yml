@@ -2,6 +2,8 @@
 #
 #   Via-<version>-windows-setup.exe   Windows installer (per user, no admin; x64)
 #   Via-<version>-android.apk         Android APK (Android 10+, all ABIs)
+#   Via-<version>-google-play.aab     The bundle to upload to Google Play, without "All files access"
+#                                     (only with a release keystore)
 #
 # The release tag is the version: v1.2.3 or 1.2.3. The Android versionCode is derived from it
 # (major * 1000000 + minor * 1000 + patch), so each release must have a higher version.
@@ -61,7 +63,7 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "Version $version, build $code"
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
@@ -77,8 +79,9 @@ jobs:
     env:
       VERSION: ${{ needs.check.outputs.version }}
       CODE: ${{ needs.check.outputs.code }}
-      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+      # The secrets themselves only go to the steps that use them.
+      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+      HAS_GOOGLE_SERVICES: ${{ secrets.GOOGLE_SERVICES_JSON != '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -89,24 +92,28 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
       - name: Release keystore
-        if: env.KEYSTORE_BASE64 != ''
+        if: env.HAS_KEYSTORE == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
           echo "VIA_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
       - name: No release keystore
-        if: env.KEYSTORE_BASE64 == ''
+        if: env.HAS_KEYSTORE != 'true'
         run: echo "::warning::ANDROID_KEYSTORE_* secrets not set; the APK is signed with a debug key"
 
       - name: Firebase config
-        if: env.GOOGLE_SERVICES_JSON != ''
+        if: env.HAS_GOOGLE_SERVICES == 'true'
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
 
       - name: Build
@@ -114,7 +121,12 @@ jobs:
           VIA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           VIA_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           VIA_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: flutter build apk --release --build-name "$VERSION" --build-number "$CODE"
+        run: |
+          flutter build apk --release --build-name "$VERSION" --build-number "$CODE"
+          # Google Play rejects bundles signed with a debug key.
+          if [ "$HAS_KEYSTORE" = true ]; then
+            flutter build appbundle --release -P play=true --build-name "$VERSION" --build-number "$CODE"
+          fi
 
       - name: Attach to the release
         env:
@@ -122,6 +134,9 @@ jobs:
         run: |
           mkdir -p out
           cp build/app/outputs/flutter-apk/app-release.apk "out/Via-$VERSION-android.apk"
+          if [ "$HAS_KEYSTORE" = true ]; then
+            cp build/app/outputs/bundle/release/app-release.aab "out/Via-$VERSION-google-play.aab"
+          fi
           gh release upload "$TAG" out/* --clobber --repo "${{ github.repository }}"
 
   windows:
@@ -142,7 +157,7 @@ jobs:
       - name: unzip
         run: choco install unzip -y --no-progress
 
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable

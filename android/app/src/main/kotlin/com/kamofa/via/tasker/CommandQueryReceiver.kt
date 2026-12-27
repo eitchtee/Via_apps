@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import com.kamofa.via_native.CommandSignature
 
 /**
  * Tasker asks, once per "Via Command" profile, whether the command it was handed (the
@@ -15,7 +16,12 @@ class CommandQueryReceiver : BroadcastReceiver() {
         // Without pass-through data Tasker is polling on its own: no command arrived.
         val data = intent.getBundleExtra(Tasker.EXTRA_PASS_THROUGH_DATA)
         val command = data?.getString("command")
-        if (command == null) {
+        val params = data?.getStringArrayList("params").orEmpty()
+        if (command == null ||
+            !CommandSignature.matches(
+                context, data.getString("signature"), command, data.getString("from"), data.getString("raw"), params,
+            )
+        ) {
             resultCode = Tasker.RESULT_CONDITION_UNSATISFIED
             return
         }
@@ -30,7 +36,7 @@ class CommandQueryReceiver : BroadcastReceiver() {
             putString("%via_from", data.getString("from").orEmpty())
             putString("%via_raw", data.getString("raw").orEmpty())
             // Numbered variables are what Tasker reads as the %via_params() array.
-            data.getStringArrayList("params").orEmpty().forEachIndexed { i, p ->
+            params.forEachIndexed { i, p ->
                 putString("%via_params${i + 1}", p)
             }
         }
